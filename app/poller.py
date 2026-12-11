@@ -69,7 +69,8 @@ def process(gmail: Gmail, message_id: str) -> tuple[str, dict]:
     return "processed", decision.model_dump()
 
 
-def poll_once(gmail: Gmail) -> tuple[int, bool]:
+def poll_once(gmail: Gmail | None = None) -> tuple[int, bool]:
+    gmail = gmail or Gmail()
     message_ids = gmail.list_new_message_ids()
     transient_error = False
     for message_id in message_ids:

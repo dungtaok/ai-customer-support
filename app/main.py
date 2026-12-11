@@ -68,7 +68,8 @@ def update_entry(entry_id: int, update: EntryUpdate) -> dict:
 
 @api.post("/poll")
 def poll() -> dict:
-    return {"messages": poll_once()}
+    messages, transient_error = poll_once()
+    return {"messages": messages, "transient_error": transient_error}
 
 
 @app.get("/health")
