@@ -1,8 +1,11 @@
 import logging
+import threading
+import time
 from email.utils import parseaddr
 
 from app import db
 from app.ai.decide import decide
+from app.config import settings
 from app.gmail import (
     ESCALATED_LABEL,
     PROCESSED_LABEL,
@@ -62,3 +65,39 @@ def process(gmail: Gmail, message_id: str) -> tuple[str, dict]:
     else:
         db.update_ticket(ticket_id, "answered", decision.section)
     return "processed", decision.model_dump()
+
+
+def poll_once(gmail: Gmail) -> int:
+    message_ids = gmail.list_new_message_ids()
+    for message_id in message_ids:
+        try:
+            handle_message(gmail, message_id)
+        except Exception:
+            logger.exception("Failed to handle message %s", message_id)
+    return len(message_ids)
+
+
+def run_forever(stop_event: threading.Event | None = None) -> None:
+    gmail: Gmail | None = None
+    interval = settings.poll_interval_seconds
+    logger.info("Poller started (interval=%ss)", interval)
+    while not (stop_event and stop_event.is_set()):
+        try:
+            if gmail is None:
+                gmail = Gmail()
+                logger.info("Connected to Gmail as %s", gmail.address)
+            poll_once(gmail)
+        except Exception:
+            logger.exception("Poll cycle failed")
+        if stop_event:
+            stop_event.wait(interval)
+        else:
+            time.sleep(interval)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    run_forever()
