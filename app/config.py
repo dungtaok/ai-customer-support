@@ -11,7 +11,9 @@ class Settings(BaseSettings):
     google_refresh_token: str
     database_url: str
     classifier_model: str = "google:gemini-3.5-flash-lite"
+    classifier_fallback_models: str = "google:gemini-3.1-flash-lite,google:gemini-3.8-flash"
     agent_model: str = "google:gemini-3.6-flash"
+    agent_fallback_models: str = "google:gemini-3.8-flash,google:gemini-3.5-flash-lite"
     poll_interval_seconds: int = 60
     dashboard_username: str = "admin"
     dashboard_password: str = ""

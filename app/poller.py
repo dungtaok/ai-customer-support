@@ -5,6 +5,7 @@ from email.utils import parseaddr
 
 from app import db
 from app.ai.decide import decide
+from app.ai.models import is_transient_model_error
 from app.config import settings
 from app.gmail import (
     ESCALATED_LABEL,
@@ -19,6 +20,7 @@ from app.guards import skip_reason
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+MAX_BACKOFF_SECONDS = 300
 
 
 def handle_message(gmail: Gmail, message_id: str) -> None:
@@ -33,7 +35,7 @@ def handle_message(gmail: Gmail, message_id: str) -> None:
         logger.info("%s %s %s", message_id, status, result)
     except Exception as error:
         db.fail_event(event["id"], str(error))
-        if event["attempts"] >= MAX_ATTEMPTS:
+        if not is_transient_model_error(error) and event["attempts"] >= MAX_ATTEMPTS:
             gmail.add_label(message_id, PROCESSED_LABEL)
         raise
 
@@ -67,32 +69,45 @@ def process(gmail: Gmail, message_id: str) -> tuple[str, dict]:
     return "processed", decision.model_dump()
 
 
-def poll_once(gmail: Gmail) -> int:
+def poll_once(gmail: Gmail) -> tuple[int, bool]:
     message_ids = gmail.list_new_message_ids()
+    transient_error = False
     for message_id in message_ids:
         try:
             handle_message(gmail, message_id)
-        except Exception:
+        except Exception as error:
+            if is_transient_model_error(error):
+                logger.warning("AI service temporarily unavailable for %s (will retry): %s", message_id, error)
+                transient_error = True
+                break
             logger.exception("Failed to handle message %s", message_id)
-    return len(message_ids)
+    return len(message_ids), transient_error
 
 
 def run_forever(stop_event: threading.Event | None = None) -> None:
     gmail: Gmail | None = None
     interval = settings.poll_interval_seconds
+    backoff = interval
     logger.info("Poller started (interval=%ss)", interval)
     while not (stop_event and stop_event.is_set()):
+        sleep_seconds = interval
         try:
             if gmail is None:
                 gmail = Gmail()
                 logger.info("Connected to Gmail as %s", gmail.address)
-            poll_once(gmail)
+            _, transient_error = poll_once(gmail)
+            if transient_error:
+                sleep_seconds = backoff
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+                logger.info("Backing off for %ss due to transient AI error", sleep_seconds)
+            else:
+                backoff = interval
         except Exception:
             logger.exception("Poll cycle failed")
         if stop_event:
-            stop_event.wait(interval)
+            stop_event.wait(sleep_seconds)
         else:
-            time.sleep(interval)
+            time.sleep(sleep_seconds)
 
 
 if __name__ == "__main__":
